@@ -1,0 +1,13 @@
+# Banco de dados local (não versionar seus dados pessoais)
+*.db
+
+# Cache e arquivos temporários do Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Arquivos temporários de editores
+*.swp
+*.swo
+.DS_Store
