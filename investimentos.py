@@ -44,6 +44,27 @@ def ir_rate_for_days(days: int) -> Decimal:
         return Decimal("0.175")
     else:
         return Decimal("0.15")
+    
+# IOF regressivo de 1-29 dias
+def iof_rate_for_days(days: int) -> Decimal:
+    """
+    Retorna taxa IOF (decimal) aplicada sobre o rendimento.
+    Implementação linear aproximada com:
+      - 1º dia -> 0.96
+      - 30º dia -> 0.0
+    Use dias corridos (calendar days) aqui se essa for a regra desejada.
+    """
+    if days <= 0:
+        return Decimal('0')
+    if days >= 30:
+        return Decimal('0')
+    
+    # mapeamento linear correto
+    numer = Decimal(30 -days)
+    denom = Decimal(29)         # 29 = (30 - 1) para garantir f(1)=0.96
+    frac = numer / denom
+    rate = (Decimal('0.96') * frac)
+    return rate.quantize(Decimal('0.0001')) # Precisão, pode ser ajustada
 
 # Utilidades de datas e dias úteis
 
@@ -245,9 +266,14 @@ class Investment:
         montante = montante.quantize(Decimal('0.01'))
         lucro_bruto = (montante - self.valor).quantize(Decimal('0.01'))
 
+        calendar_days = (upto_date - self.data_inicio).days + 1
+        iof_rate = iof_rate_for_days(calendar_days)
+
+        lucro_apos_iof = (lucro_bruto * (Decimal(1) - iof_rate)).quantize(Decimal('0.01'))
+
         if self.tipo.upper() == "CDB":
             ir_rate = ir_rate_for_days(bd)
-            lucro_liquido = (lucro_bruto * (Decimal(1) - ir_rate)).quantize(Decimal('0.01'))
+            lucro_liquido = (lucro_apos_iof * (Decimal(1) - ir_rate)).quantize(Decimal('0.01'))
             montante_liquido = (self.valor + lucro_liquido).quantize(Decimal('0.01'))
             return {
                 "days": bd,
