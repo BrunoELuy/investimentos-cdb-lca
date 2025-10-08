@@ -308,6 +308,7 @@ class Investment:
                 "iof_rate": iof_rate,
                 "iof_amount": iof_amount,
                 "ir_rate": ir_rate,
+                "ir_amount": ir_amount,
                 "montante_liquido": montante_liquido,
                 "lucro_liquido": lucro_liquido
             }
@@ -588,12 +589,15 @@ class InvestmentDetailsWindow(tk.Toplevel):
         else:
             self.earnings_labels['iof'].config(text="Isento")
 
-        # IR (somente o valor do IR, já separado do IOF)
+        # IR (somente o valor do IR, já separado do IOF) -> Corrijido erro do 0 no IR
         if self.investment.tipo == 'CDB':
             ir_valor = calc.get('ir_amount', Decimal('0.00'))
             ir_pct = calc.get('ir_rate', Decimal('0.0')) * 100
-            self.earnings_labels['ir'].config(
-                text=f"R$ {ir_valor:,.2f} ({ir_pct:.1f}%)")
+            if ir_valor > 0:
+                self.earnings_labels['ir'].config(
+                    text=f"R$ {ir_valor:,.2f} ({ir_pct:.1f}%)")
+            else:
+                self.earnings_labels['ir'].config(text="Isento")
         else:
             self.earnings_labels['ir'].config(text="Isento")
 
