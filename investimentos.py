@@ -35,6 +35,7 @@ COLORS = {
 
 # IR regressivo para pessoas físicas
 
+
 def ir_rate_for_days(days: int) -> Decimal:
     if days <= 180:
         return Decimal("0.225")
@@ -44,8 +45,10 @@ def ir_rate_for_days(days: int) -> Decimal:
         return Decimal("0.175")
     else:
         return Decimal("0.15")
-    
+
 # IOF regressivo de 1-29 dias
+
+
 def iof_rate_for_days(days: int) -> Decimal:
     """
     Retorna taxa IOF (decimal) aplicada sobre o rendimento.
@@ -58,15 +61,16 @@ def iof_rate_for_days(days: int) -> Decimal:
         return Decimal('0')
     if days >= 30:
         return Decimal('0')
-    
+
     # mapeamento linear correto
-    numer = Decimal(30 -days)
+    numer = Decimal(30 - days)
     denom = Decimal(29)         # 29 = (30 - 1) para garantir f(1)=0.96
     frac = numer / denom
     rate = (Decimal('0.96') * frac)
-    return rate.quantize(Decimal('0.0001')) # Precisão, pode ser ajustada
+    return rate.quantize(Decimal('0.0001'))  # Precisão, pode ser ajustada
 
 # Utilidades de datas e dias úteis
+
 
 def is_business_day(check_date: date) -> bool:
     return check_date.weekday() < 5 and check_date not in BR_HOLIDAYS
@@ -138,7 +142,8 @@ class Database:
         cols = [r[1] for r in cur.fetchall()]
         if 'rate_type' not in cols:
             try:
-                cur.execute("ALTER TABLE investimentos ADD COLUMN rate_type TEXT DEFAULT 'cdi'")
+                cur.execute(
+                    "ALTER TABLE investimentos ADD COLUMN rate_type TEXT DEFAULT 'cdi'")
                 self.conn.commit()
             except Exception:
                 pass
@@ -176,7 +181,8 @@ class Database:
     # CDI history helpers
     def insert_cdi_checkpoint(self, since_date: str, cdi_annual: float):
         cur = self.conn.cursor()
-        cur.execute("INSERT OR REPLACE INTO cdi_history (since_date, cdi_annual) VALUES (?, ?)", (since_date, cdi_annual))
+        cur.execute(
+            "INSERT OR REPLACE INTO cdi_history (since_date, cdi_annual) VALUES (?, ?)", (since_date, cdi_annual))
         self.conn.commit()
 
     def get_cdi_for_date(self, query_date: date) -> Decimal:
@@ -185,7 +191,8 @@ class Database:
         Se não houver checkpoint anterior, tenta usar meta 'manual_cdi_annual'. Se nada, retorna None.
         """
         cur = self.conn.cursor()
-        cur.execute("SELECT since_date, cdi_annual FROM cdi_history ORDER BY since_date ASC")
+        cur.execute(
+            "SELECT since_date, cdi_annual FROM cdi_history ORDER BY since_date ASC")
         rows = cur.fetchall()
         chosen = None
         for r in rows:
@@ -221,7 +228,8 @@ class Investment:
         self.data_inicio = datetime.strptime(
             row["data_inicio"], "%Y-%m-%d").date()
         self.duracao_mes = row["duracao_mes"] if row["duracao_mes"] is not None else None
-        self.rate_type = row["rate_type"] if "rate_type" in row.keys() else 'cdi'
+        self.rate_type = row["rate_type"] if "rate_type" in row.keys(
+        ) else 'cdi'
 
     def compute_until(self, upto_date: date, cdi_annual_default: Decimal = None, cdi_lookup_callable=None):
         """
@@ -257,40 +265,63 @@ class Investment:
                         annual_decimal = Decimal('0')
                     else:
                         # cdi_for_day é decimal anual ex: 0.1490
-                        annual_decimal = Decimal(str(cdi_for_day)) * self.perc_cdi
+                        annual_decimal = Decimal(
+                            str(cdi_for_day)) * self.perc_cdi
 
                 daily = annual_to_daily_rate(Decimal(annual_decimal))
-                montante = (montante * (Decimal(1) + daily)).quantize(Decimal('0.0000001'))
+                montante = (montante * (Decimal(1) + daily)
+                            ).quantize(Decimal('0.0000001'))
             cur += timedelta(days=1)
 
+        # Calcula o montante bruto do investimento
         montante = montante.quantize(Decimal('0.01'))
         lucro_bruto = (montante - self.valor).quantize(Decimal('0.01'))
 
+        # IOF usando dias corridos (calendar days)
         calendar_days = (upto_date - self.data_inicio).days + 1
+
+        # taxa IOF (decimal)
         iof_rate = iof_rate_for_days(calendar_days)
 
-        lucro_apos_iof = (lucro_bruto * (Decimal(1) - iof_rate)).quantize(Decimal('0.01'))
+        # Se for CDB aplicamos IOF; para LCA/LCI consideramos 0
+        if self.tipo.upper() == "CDB":
+            iof_amount = (lucro_bruto * iof_rate).quantize(Decimal('0.01'))
+        else:
+            iof_rate = Decimal('0.0')
+            iof_amount = Decimal('0.0')
+
+        # Lucro após IOF
+        lucro_apos_iof = (lucro_bruto - iof_amount).quantize(Decimal('0.01'))
 
         if self.tipo.upper() == "CDB":
+            # IR regressivo sobre o lucro já com IOF descontado
             ir_rate = ir_rate_for_days(bd)
-            lucro_liquido = (lucro_apos_iof * (Decimal(1) - ir_rate)).quantize(Decimal('0.01'))
-            montante_liquido = (self.valor + lucro_liquido).quantize(Decimal('0.01'))
+            ir_amount = (lucro_apos_iof * ir_rate).quantize(Decimal('0.01'))
+            lucro_liquido = (lucro_apos_iof -
+                             ir_amount).quantize(Decimal('0.01'))
+            montante_liquido = (
+                self.valor + lucro_liquido).quantize(Decimal('0.01'))
             return {
                 "days": bd,
                 "montante_bruto": montante,
                 "lucro_bruto": lucro_bruto,
+                "iof_rate": iof_rate,
+                "iof_amount": iof_amount,
+                "ir_rate": ir_rate,
                 "montante_liquido": montante_liquido,
-                "lucro_liquido": lucro_liquido,
-                "ir_rate": ir_rate
+                "lucro_liquido": lucro_liquido
             }
         else:
             return {
                 "days": bd,
                 "montante_bruto": montante,
                 "lucro_bruto": lucro_bruto,
+                "iof_rate": iof_rate,
+                "iof_amount": iof_amount,
                 "montante_liquido": montante,
                 "lucro_liquido": lucro_bruto,
-                "ir_rate": Decimal('0.0')
+                "ir_rate": Decimal('0.0'),
+                "ir_amount": Decimal('0.0')
             }
 
     def projection_for_period_months(self, months: int, cdi_annual_default: Decimal = None, cdi_lookup_callable=None):
@@ -316,7 +347,8 @@ class Investment:
             if is_business_day(cur):
                 bd_count += 1
             # calcular lucro até cur
-            calc = self.compute_until(cur, cdi_annual_default, cdi_lookup_callable)
+            calc = self.compute_until(
+                cur, cdi_annual_default, cdi_lookup_callable)
             # comparar lucro_bruto
             if abs(calc['lucro_bruto'] - bank_profit) <= Decimal('0.05'):
                 return calc['days']
@@ -355,7 +387,7 @@ class InvestmentDetailsWindow(tk.Toplevel):
         self.geometry(f"{largura}x{altura}+{x}+{y}")
 
     def _build_ui(self):
-        
+
         # Container principal
         main_container = tk.Frame(self, bg=COLORS['bg'])
         main_container.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
@@ -437,6 +469,7 @@ class InvestmentDetailsWindow(tk.Toplevel):
         earnings_items = [
             ('Montante Bruto', 'montante_bruto', COLORS['text']),
             ('Lucro Bruto', 'lucro_bruto', COLORS['warning']),
+            ('IOF', 'iof', COLORS['danger']),
             ('IR', 'ir', COLORS['danger']),
             ('Montante Líquido', 'montante_liquido', COLORS['success']),
             ('Lucro Líquido', 'lucro_liquido', COLORS['success'])
@@ -518,9 +551,11 @@ class InvestmentDetailsWindow(tk.Toplevel):
             text=self.investment.data_inicio.strftime('%d/%m/%Y'))
 
         if self.investment.rate_type == 'aa':
-            self.info_labels['perc_cdi'].config(text=f"{self.investment.perc_cdi*100:.2f}% a.a.")
+            self.info_labels['perc_cdi'].config(
+                text=f"{self.investment.perc_cdi*100:.2f}% a.a.")
         else:
-            self.info_labels['perc_cdi'].config(text=f"{self.investment.perc_cdi*100:.1f}% do CDI")
+            self.info_labels['perc_cdi'].config(
+                text=f"{self.investment.perc_cdi*100:.1f}% do CDI")
 
         # mostrar CDI atual (último checkpoint)
         last_cdi = self.db.get_cdi_for_date(date.today())
@@ -535,7 +570,8 @@ class InvestmentDetailsWindow(tk.Toplevel):
 
         # Calcular rendimentos atuais
         today = date.today()
-        calc = self.investment.compute_until(today, cdi_lookup_callable=self.db.get_cdi_for_date)
+        calc = self.investment.compute_until(
+            today, cdi_lookup_callable=self.db.get_cdi_for_date)
 
         self.info_labels['dias_uteis'].config(text=str(calc['days']))
         self.earnings_labels['montante_bruto'].config(
@@ -543,10 +579,21 @@ class InvestmentDetailsWindow(tk.Toplevel):
         self.earnings_labels['lucro_bruto'].config(
             text=f"R$ {calc['lucro_bruto']:,.2f}")
 
+        # IOF (mostra R$ e %)
         if self.investment.tipo == 'CDB':
-            ir_valor = calc['lucro_bruto'] - calc['lucro_liquido']
+            iof_valor = calc.get('iof_amount', Decimal('0.00'))
+            iof_pct = calc.get('iof_rate', Decimal('0.0')) * 100
+            self.earnings_labels['iof'].config(
+                text=f"R$ {iof_valor:,.2f} ({iof_pct:.1f}%)")
+        else:
+            self.earnings_labels['iof'].config(text="Isento")
+
+        # IR (somente o valor do IR, já separado do IOF)
+        if self.investment.tipo == 'CDB':
+            ir_valor = calc.get('ir_amount', Decimal('0.00'))
+            ir_pct = calc.get('ir_rate', Decimal('0.0')) * 100
             self.earnings_labels['ir'].config(
-                text=f"R$ {ir_valor:,.2f} ({calc['ir_rate']*100:.1f}%)")
+                text=f"R$ {ir_valor:,.2f} ({ir_pct:.1f}%)")
         else:
             self.earnings_labels['ir'].config(text="Isento")
 
@@ -585,7 +632,8 @@ class InvestmentDetailsWindow(tk.Toplevel):
                 months, cdi_lookup_callable=self.db.get_cdi_for_date)
 
             if self.investment.tipo == 'CDB':
-                ir_valor = proj['lucro_bruto'] - proj['lucro_liquido']
+                ir_valor = proj.get(
+                    'ir_amount', proj['lucro_bruto'] - proj['lucro_liquido'])
                 ir_text = f"R$ {ir_valor:,.2f}"
             else:
                 ir_text = "Isento"
@@ -618,9 +666,11 @@ class InvestmentDetailsWindow(tk.Toplevel):
             messagebox.showerror("Erro", "Valor inválido")
             return
 
-        days = self.investment.estimate_days_from_bank_report(val, cdi_lookup_callable=self.db.get_cdi_for_date)
+        days = self.investment.estimate_days_from_bank_report(
+            val, cdi_lookup_callable=self.db.get_cdi_for_date)
         if days is None:
-            messagebox.showinfo("Não encontrado", "Não foi possível estimar os dias usados pelo banco dentro do limite de busca.")
+            messagebox.showinfo(
+                "Não encontrado", "Não foi possível estimar os dias usados pelo banco dentro do limite de busca.")
         else:
             messagebox.showinfo("Estimativa de dias úteis",
                                 f"O sistema estimou que o banco considerou {days} dias úteis para chegar ao rendimento informado.")
@@ -725,8 +775,10 @@ class InvestApp(tk.Tk):
         rate_frame = tk.Frame(form_container, bg=COLORS['card'])
         rate_frame.pack(fill=tk.X, pady=(0, 10))
 
-        tk.Radiobutton(rate_frame, text="% do CDI", variable=self.rate_type_var, value='cdi', bg=COLORS['card'], cursor='hand2').pack(side='left', padx=8)
-        tk.Radiobutton(rate_frame, text="% a.a.", variable=self.rate_type_var, value='aa', bg=COLORS['card'], cursor='hand2').pack(side='left', padx=8)
+        tk.Radiobutton(rate_frame, text="% do CDI", variable=self.rate_type_var,
+                       value='cdi', bg=COLORS['card'], cursor='hand2').pack(side='left', padx=8)
+        tk.Radiobutton(rate_frame, text="% a.a.", variable=self.rate_type_var,
+                       value='aa', bg=COLORS['card'], cursor='hand2').pack(side='left', padx=8)
 
         self._create_form_field(
             form_container, "Taxa (ex: 91 para 91% do CDI ou 8.5 para 8.5% a.a.):", 'entry_perc')
@@ -824,10 +876,10 @@ class InvestApp(tk.Tk):
         self.tree.pack(fill=tk.BOTH, expand=True)
 
         btn_export = tk.Button(right_panel, text="📊 Exportar Excel",
-                       command=self.export_to_excel,
-                       bg=COLORS['primary'], fg='white',
-                       font=('Segoe UI', 11, 'bold'),
-                       padx=25, pady=10, bd=0, cursor='hand2')
+                               command=self.export_to_excel,
+                               bg=COLORS['primary'], fg='white',
+                               font=('Segoe UI', 11, 'bold'),
+                               padx=25, pady=10, bd=0, cursor='hand2')
         btn_export.pack(side=tk.BOTTOM, pady=(10, 15))
 
         # Evento de duplo clique para abrir detalhes
@@ -885,7 +937,8 @@ class InvestApp(tk.Tk):
 
         for row in rows:
             inv = Investment(row)
-            calc = inv.compute_until(date.today(), cdi_lookup_callable=self.db.get_cdi_for_date)
+            calc = inv.compute_until(
+                date.today(), cdi_lookup_callable=self.db.get_cdi_for_date)
 
             rendimento_pct = (calc['lucro_liquido'] /
                               inv.valor * 100) if inv.valor > 0 else 0
