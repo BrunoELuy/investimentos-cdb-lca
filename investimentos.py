@@ -329,36 +329,51 @@ class Investment:
         target = add_months(self.data_inicio, months)
         return self.compute_until(target, cdi_annual_default, cdi_lookup_callable)
 
-    def estimate_days_from_bank_report(self, bank_profit: Decimal, cdi_annual_default: Decimal = None, cdi_lookup_callable=None, max_business_days=2000):
+    def estimate_days_from_bank_report(self, bank_profit: Decimal, cdi_annual_default: Decimal = None, cdi_lookup_callable=None, max_business_days=4000, callback=None):
         """
         Tenta estimar quantos dias úteis o banco considerou para chegar ao lucro bruto informado.
         Faz busca incremental de dias úteis até encontrar lucro_bruto aproximadamente igual ao informado.
         Retorna número de dias úteis ou None se não encontrado dentro do limite.
         Observação: busca considera apenas dias úteis e usa a mesma regra de composição do método compute_until.
+
+        Estima quantos dias úteis o banco considerou para chegar ao lucro bruto informado.
+        Usa busca binária para eficiência (O(log n)) e callback opcional para atualizar interface.
         """
-        # busca incremental: amplia até max_business_days
-        days_found = None
-        # começar com 1 dia útil e ir aumentando
-        end_date = self.data_inicio
-        bd_count = 0
-        cur = self.data_inicio
+        left, right = 1, max_business_days
+        best_match = None
 
-        while bd_count <= max_business_days:
-            # avançar até próximo dia útil
-            if is_business_day(cur):
-                bd_count += 1
-            # calcular lucro até cur
-            calc = self.compute_until(
-                cur, cdi_annual_default, cdi_lookup_callable)
-            # comparar lucro_bruto
-            if abs(calc['lucro_bruto'] - bank_profit) <= Decimal('0.05'):
+        while left <= right:
+            mid = (left + right) // 2
+
+            # Encontrar data correspondente a mid dias úteis
+            end_date = self.data_inicio
+            bd_count = 0
+            cur = self.data_inicio
+
+            while bd_count < mid:
+                if is_business_day(cur):
+                    bd_count += 1
+                if bd_count < mid:
+                    cur += timedelta(days=1)
+
+            # Atualiza progresso visual se houver callback
+            if callback and mid % 5 == 0:
+                callback(mid)
+
+            calc = self.compute_until(cur, cdi_annual_default, cdi_lookup_callable)
+            diff = calc['lucro_bruto'] - bank_profit
+
+            if abs(diff) <= Decimal('0.05'):
                 return calc['days']
-            cur += timedelta(days=1)
-            if cur - self.data_inicio > timedelta(days=max_business_days * 2):
-                # prevenção: se área de datas muito grande sem encontrar, abortar
-                break
-        return None
 
+            if diff < 0:
+                left = mid + 1
+            else:
+                right = mid - 1
+
+            best_match = calc['days']
+
+        return best_match
 # Janela de Detalhes do Investimento
 
 
@@ -659,25 +674,108 @@ class InvestmentDetailsWindow(tk.Toplevel):
             self.destroy()
 
     def _ask_and_estimate_days(self):
+        import threading
+        from decimal import Decimal
+        import tkinter as tk
+        from tkinter import simpledialog, messagebox
+
         # pedir rendimento informado pelo banco (lucro bruto)
         answer = simpledialog.askstring("Rendimento do Banco",
                                         "Informe o rendimento que o banco mostrou (R$): Ex: 198.56")
         if not answer:
             return
+
         try:
             val = Decimal(answer.replace(',', '.'))
         except Exception:
             messagebox.showerror("Erro", "Valor inválido")
             return
 
-        days = self.investment.estimate_days_from_bank_report(
-            val, cdi_lookup_callable=self.db.get_cdi_for_date)
-        if days is None:
-            messagebox.showinfo(
-                "Não encontrado", "Não foi possível estimar os dias usados pelo banco dentro do limite de busca.")
-        else:
-            messagebox.showinfo("Estimativa de dias úteis",
-                                f"O sistema estimou que o banco considerou {days} dias úteis para chegar ao rendimento informado.")
+        # Criar janela de progresso
+        progress_window = tk.Toplevel(self)
+        progress_window.title("Calculando...")
+        progress_label = tk.Label(progress_window, text="Estimando dias...", font=("Verdana", 10, "italic"))
+        progress_label.pack(padx=20, pady=20)
+
+        result = {'days': None}
+
+        def calculate():
+            result['days'] = self.investment.estimate_days_from_bank_report(
+                val,
+                cdi_lookup_callable=self.db.get_cdi_for_date,
+                callback=lambda d: progress_label.config(text=f"Estimando... Dia {d}")
+            )
+
+            # Fecha a janela ao terminar
+            progress_window.destroy()
+
+            # Mostra resultado
+            if result['days'] is None:
+                messagebox.showinfo(
+                    "Não encontrado",
+                    "Não foi possível estimar os dias usados pelo banco dentro do limite de busca."
+                )
+                return
+
+            # Mostra estimativa e pergunta se deseja atualizar
+            if messagebox.askyesno(
+                "Estimativa concluída",
+                f"O sistema estimou que o banco considerou {result['days']} dias úteis para chegar ao rendimento informado.\n\n"
+                "Deseja atualizar os dados do investimento com base nesse cálculo?"
+            ):
+                # Recalcula o investimento até o dia correspondente
+                bd_count = 0
+                cur = self.investment.data_inicio
+                while bd_count < result['days']:
+                    if is_business_day(cur):
+                        bd_count += 1
+                    if bd_count < result['days']:
+                        cur += timedelta(days=1)
+
+                # Faz o novo cálculo
+                new_calc = self.investment.compute_until(
+                    cur,
+                    cdi_lookup_callable=self.db.get_cdi_for_date
+                )
+
+                # Atualiza a interface com os novos valores
+                self.info_labels['dias_uteis'].config(text=str(new_calc['days']))
+                self.earnings_labels['montante_bruto'].config(
+                    text=f"R$ {new_calc['montante_bruto']:,.2f}")
+                self.earnings_labels['lucro_bruto'].config(
+                    text=f"R$ {new_calc['lucro_bruto']:,.2f}")
+                self.earnings_labels['montante_liquido'].config(
+                    text=f"R$ {new_calc['montante_liquido']:,.2f}")
+                self.earnings_labels['lucro_liquido'].config(
+                    text=f"R$ {new_calc['lucro_liquido']:,.2f}")
+
+                if self.investment.tipo == 'CDB':
+                    iof_valor = new_calc.get('iof_amount', Decimal('0.00'))
+                    iof_pct = new_calc.get('iof_rate', Decimal('0.0')) * 100
+                    ir_valor = new_calc.get('ir_amount', Decimal('0.00'))
+                    ir_pct = new_calc.get('ir_rate', Decimal('0.0')) * 100
+                    self.earnings_labels['iof'].config(
+                        text=f"R$ {iof_valor:,.2f} ({iof_pct:.1f}%)")
+                    self.earnings_labels['ir'].config(
+                        text=f"R$ {ir_valor:,.2f} ({ir_pct:.1f}%)")
+                else:
+                    self.earnings_labels['iof'].config(text="Isento")
+                    self.earnings_labels['ir'].config(text="Isento")
+
+                # Atualiza também as projeções futuras
+                self._load_projections()
+
+                messagebox.showinfo(
+                    "Atualização concluída",
+                    "Os dados do investimento foram atualizados com sucesso!"
+                )
+
+        # Inicia o cálculo em thread separada
+        thread = threading.Thread(target=calculate, daemon=True)
+        thread.start()
+
+        # Espera a thread terminar sem travar a interface
+        progress_window.wait_window()
 
 # Janela principal
 
